@@ -21,7 +21,7 @@ import numpy as np
 
 # 1. Model parameters: edit these to change the starting experiment.
 
-POLICIES = ("Untreated", "Continuous", "Adaptive")
+POLICIES = ("Untreated", "Continuous", "Adaptive", "Intermittent")
 SIMULATION_DAYS = 1500
 TIME_STEP = 0.02
 
@@ -51,7 +51,84 @@ class Simulation:
         return self.sensitive + self.resistant
 
 
-# 2. The differential equations and treatment rule.
+# Extension for the intermittent treatment schedule
+
+def create_treatment_schedule(total_days, treatment_days, n_blocks):
+    """
+    Create an intermittent treatment schedule.
+
+    Total treatment exposure remains constant.
+    There are no breaks after the final treatment block.
+    """
+    if not 0 < treatment_days <= total_days:
+        raise ValueError("Invalid treatment duration.")
+
+    if n_blocks < 1:
+        raise ValueError("At least one block is required.")
+
+    block_length = treatment_days / n_blocks
+
+    if n_blocks == 1:
+        break_length = total_days - treatment_days
+    else:
+        break_length = (
+            (total_days - treatment_days) / (n_blocks - 1)
+        )
+
+    intervals = []
+
+    current_time = 0
+
+    for i in range(n_blocks):
+        start = current_time
+        end = start + block_length
+
+        intervals.append((start, end))
+
+        current_time = end + break_length
+
+    return intervals
+
+
+def time_below_threshold(time, total, threshold):
+    """Calculate total time spent below a tumour threshold."""
+
+    duration = 0.0
+
+    for i in range(len(time) - 1):
+        t1, t2 = time[i], time[i + 1]
+        y1, y2 = total[i], total[i + 1]
+
+        dt = t2 - t1
+
+        if y1 <= threshold and y2 <= threshold:
+            duration += dt
+
+        elif y1 > threshold and y2 > threshold:
+            continue
+
+        else:
+            # Estimate threshold crossing using linear interpolation
+            fraction = (threshold - y1) / (y2 - y1)
+
+            if y1 <= threshold:
+                duration += fraction * dt
+            else:
+                duration += (1 - fraction) * dt
+
+    return duration
+
+
+
+def is_treatment_on(day, schedule):
+    """Check whether treatment is active at a given time."""
+
+    for start, end in schedule:
+        if start <= day < end:
+            return True
+
+    return False
+
 
 
 def growth_rates(population, treatment_on, parameters):
@@ -75,6 +152,8 @@ def choose_treatment(policy, treatment_on, total, initial_total, stop_fraction):
         return False
     if policy == "Continuous":
         return True
+
+    
 
     stop_threshold = initial_total * stop_fraction
     restart_threshold = initial_total
@@ -107,7 +186,7 @@ def rk4_step(population, step_size, treatment_on, parameters):
     return population + step_size * average_slope
 
 
-def simulate(parameters, policy="Adaptive", days=SIMULATION_DAYS, dt=TIME_STEP):
+def simulate(parameters, policy="Adaptive", days=SIMULATION_DAYS, dt=TIME_STEP, schedule=None):
     """Solve the model; switching times are resolved to approximately dt."""
     p = parameters
     if policy not in POLICIES:
@@ -137,10 +216,22 @@ def simulate(parameters, policy="Adaptive", days=SIMULATION_DAYS, dt=TIME_STEP):
 
     for step in range(len(time)):
         total = population[step].sum()
-        treatment_on = choose_treatment(
-            policy, treatment_on, total, initial_total, p.stop_fraction
-        )
+
+        if policy == "Intermittent":
+            treatment_on = is_treatment_on(
+                time[step], schedule
+            )
+        else:
+            treatment_on = choose_treatment(
+                policy,
+                treatment_on,
+                total,
+                initial_total,
+                p.stop_fraction
+            )
+
         treatment_history[step] = treatment_on
+
 
         if step == number_of_steps:
             break  
@@ -245,8 +336,23 @@ class SimulationViewer:
             S0=initial_total * (1 - resistant_fraction),
             R0=initial_total * resistant_fraction,
         )
+        
         for policy in POLICIES:
-            self.results[policy] = simulate(parameters, policy)
+            if policy == "Intermittent":
+                schedule = create_treatment_schedule(
+                    total_days=SIMULATION_DAYS,
+                    treatment_days=600,
+                    n_blocks=4
+                )
+
+                self.results[policy] = simulate(
+                    parameters,
+                    policy,
+                    schedule=schedule
+                )
+            else:
+                self.results[policy] = simulate(parameters, policy)
+
 
 
         largest_total = max(result.total.max() for result in self.results.values())
@@ -270,6 +376,7 @@ class SimulationViewer:
             "Untreated": ("grey", ":"),
             "Continuous": ("tab:red", "--"),
             "Adaptive": ("tab:blue", "-"),
+            "Intermittent": ("tab:green", "-."),
         }
         for policy, run in self.results.items():
             color, style = styles[policy]
@@ -361,8 +468,20 @@ class SimulationViewer:
 def check_numerics():
     parameters = Parameters()
     for policy in POLICIES:
-        coarse = simulate(parameters, policy, dt=TIME_STEP)
-        fine = simulate(parameters, policy, dt=TIME_STEP / 2)
+        schedule = None
+
+        if policy == "Intermittent":
+            schedule = create_treatment_schedule(
+                SIMULATION_DAYS, 600, 4
+            )
+
+        coarse = simulate(
+            parameters, policy, dt=TIME_STEP, schedule=schedule
+        )
+
+        fine = simulate(
+            parameters, policy, dt=TIME_STEP / 2, schedule=schedule
+        )
         # Every second fine time point matches a coarse time point.
         sensitive_error = np.max(np.abs(coarse.sensitive - fine.sensitive[::2]))
         resistant_error = np.max(np.abs(coarse.resistant - fine.resistant[::2]))
@@ -388,6 +507,74 @@ def check_numerics():
     assert choose_treatment("Adaptive", True, 0.4, 0.6, 0.5)
     assert not choose_treatment("Adaptive", False, 0.4, 0.6, 0.5)
     print("All numerical and treatment-rule checks passed.")
+
+def test_intermittent():
+    parameters = Parameters()
+
+    schedule = create_treatment_schedule(
+        total_days=1500,
+        treatment_days=600,
+        n_blocks=4
+    )
+
+    result = simulate(
+        parameters,
+        policy="Intermittent",
+        days=1500,
+        schedule=schedule
+    )
+
+    effectiveness = time_below_threshold(
+        result.time,
+        result.total,
+        threshold=0.3
+    )
+
+    print("Treatment schedule:", schedule)
+    print(f"Time below threshold: {effectiveness:.2f} days")
+
+
+def run_block_experiments(parameters):
+    total_days = 1500
+    treatment_days = 600
+    threshold = 0.3
+
+    block_counts = [1, 2, 3, 4, 5, 6, 8, 10, 12, 15]
+
+    results = []
+
+    for n in block_counts:
+
+        schedule = create_treatment_schedule(
+            total_days,
+            treatment_days,
+            n
+        )
+
+        simulation = simulate(
+            parameters,
+            policy="Intermittent",
+            days=total_days,
+            schedule=schedule
+        )
+
+        effectiveness = time_below_threshold(
+            simulation.time,
+            simulation.total,
+            threshold
+        )
+
+        results.append({
+            "blocks": n,
+            "block_length": treatment_days / n,
+            "break_length": (
+                (total_days - treatment_days) / (n - 1)
+                if n > 1 else total_days - treatment_days
+            ),
+            "time_below_threshold": effectiveness
+        })
+
+    return results
 
 
 def main():
