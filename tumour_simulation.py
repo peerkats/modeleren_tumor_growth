@@ -23,6 +23,7 @@ import numpy as np
 
 POLICIES = ("Untreated", "Continuous", "Adaptive", "Intermittent")
 SIMULATION_DAYS = 1500
+
 TIME_STEP = 0.02
 
 
@@ -302,6 +303,13 @@ class SimulationViewer:
             "Initial R (%)", 0, 30,
             valinit=100 * self.parameters.R0 / initial_total,
         )
+        self.blocks_slider = Slider(
+            self.figure.add_axes([0.16, 0.105, 0.32, 0.025]),
+            "Treatment blocks",
+            1, 50,
+            valinit=4,
+            valstep=1
+        )
         self.policy_buttons = RadioButtons(
             self.figure.add_axes([0.64, 0.065, 0.17, 0.105]), POLICIES, active=2,
         )
@@ -342,7 +350,7 @@ class SimulationViewer:
                 schedule = create_treatment_schedule(
                     total_days=SIMULATION_DAYS,
                     treatment_days=600,
-                    n_blocks=4
+                    n_blocks=self.blocks_slider.val
                 )
 
                 self.results[policy] = simulate(
@@ -514,7 +522,7 @@ def test_intermittent():
     schedule = create_treatment_schedule(
         total_days=1500,
         treatment_days=600,
-        n_blocks=4
+        n_blocks=10
     )
 
     result = simulate(
